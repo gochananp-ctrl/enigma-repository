@@ -258,7 +258,48 @@ class BombeSimulator:
         # ValueError. Reject > max_pairs nontrivial swaps.
         # Return partial mapping, pair list, fixed letters, and counts of
         # checked / unresolved menu edges (see instructor specification).
-        raise NotImplementedError('TODO 5: BombeSimulator.propagate')
+        test_letter, guessed_partner = test_letter.upper(), guessed_partner.upper()
+        if test_letter not in ALPHABET or guessed_partner not in ALPHABET \
+                or len(test_letter) != 1 or len(guessed_partner) != 1:
+            raise ValueError('Test letter and partner must be single letters A-Z')
+        edges = menu.edges
+        last = max(i for i, _, _ in edges)
+        tables = _core_tables(order, positions, last)
+
+        mapping: dict[str, str] = {}
+        _assign(mapping, test_letter, guessed_partner)
+        if _pair_count(mapping) > max_pairs:
+            raise ValueError('Too many plugboard pairs')
+
+        changed = True
+        while changed:
+            changed = False
+            for i, plain, cipher in edges:
+                # S(C_i) = R_i(S(P_i)); R_i is an involution, so the same
+                # relation also works in the other direction.
+                if plain in mapping:
+                    target = ALPHABET[tables[i][ALPHABET.index(mapping[plain])]]
+                    changed |= _assign(mapping, cipher, target)
+                if cipher in mapping:
+                    target = ALPHABET[tables[i][ALPHABET.index(mapping[cipher])]]
+                    changed |= _assign(mapping, plain, target)
+                if _pair_count(mapping) > max_pairs:
+                    raise ValueError('Too many plugboard pairs')
+
+        pairs = tuple(sorted(a + b for a, b in mapping.items() if a < b))
+        fixed = tuple(sorted(a for a, b in mapping.items() if a == b))
+        checked = sum(1 for _, p, c in edges if p in mapping or c in mapping)
+        return {
+            'order': tuple(order),
+            'positions': positions,
+            'test_letter': test_letter,
+            'guessed_partner': guessed_partner,
+            'mapping': dict(mapping),
+            'pairs': pairs,
+            'fixed': fixed,
+            'checked_edges': checked,
+            'unresolved_edges': len(edges) - checked,
+        }
 
     def run_menu(self, menu: CribMenu, order: tuple[str, str, str],
                  positions_to_try, test_letter: str | None = None,
@@ -271,7 +312,17 @@ class BombeSimulator:
         # TODO 6: For each candidate starting window and each hypothesized
         # partner, call propagate(). Discard contradictions and report all
         # surviving partial hypotheses. Never claim they are complete keys.
-        raise NotImplementedError('TODO 6: BombeSimulator.run_menu')
+        if test_letter is None:
+            test_letter = menu.suggested_test_letter()
+        stops = []
+        for windows in positions_to_try:
+            for partner in partners:      # includes the letter itself (unplugged)
+                try:
+                    stops.append(self.propagate(menu, order, windows, test_letter,
+                                                partner, max_pairs))
+                except ValueError:
+                    continue              # contradiction -> not a stop
+        return stops
 
 
 class CandidateChecker:
@@ -288,7 +339,24 @@ class CandidateChecker:
         # TODO 7: Build a fresh completed Phase 1 machine with ALL proposed
         # plugboard pairs, decrypt the ciphertext, and check its crib slice.
         # Return a dict matching the documented instructor interface.
-        raise NotImplementedError('TODO 7: CandidateChecker.check')
+        pairs = tuple(pairs)
+        letters = ''.join(pairs)
+        if len(set(letters)) != len(letters) or len(pairs) > 10 \
+                or any(len(p) != 2 or p[0] == p[1] for p in pairs):
+            raise ValueError('Invalid plugboard: need <=10 disjoint two-letter pairs')
+        machine = make_machine(positions=positions, order=order, pairs=pairs)
+        plaintext = machine.process_text(self._ciphertext)
+        start = self.menu.offset
+        window = plaintext[start:start + len(self.menu.crib)]
+        return {
+            'order': tuple(order),
+            'positions': positions,
+            'pairs': pairs,
+            'offset': start,
+            'crib_window': window,
+            'matches_crib': window == self.menu.crib,
+            'plaintext': plaintext,
+        }
 
 
 def main():
