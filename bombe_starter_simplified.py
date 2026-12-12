@@ -19,6 +19,7 @@ have been completed. Python 3.10+; standard library only.
 from __future__ import annotations
 
 from collections import Counter
+from functools import lru_cache
 from itertools import permutations, product
 
 from enigma_starter_simplified import (
@@ -49,7 +50,10 @@ def crib_alignments(ciphertext: str, crib: str) -> list[int]:
     # TODO 1: Slide the crib over the ciphertext. Discard every offset
     # with any plaintext/ciphertext letter collision (Enigma never
     # enciphers a letter to itself). Return sorted zero-based offsets.
-    raise NotImplementedError('TODO 1: crib_alignments')
+    ciphertext, crib = normalize(ciphertext), normalize(crib)
+    n, m = len(ciphertext), len(crib)
+    return [j for j in range(n - m + 1)
+            if all(ciphertext[j + k] != crib[k] for k in range(m))]
 
 
 class CribMenu:
@@ -89,12 +93,49 @@ class CribMenu:
     def degrees(self) -> dict[str, int]:
         """Count incident edges; a repeated letter may make a useful test letter."""
         # TODO 2: Return the incident edge count for each letter.
-        raise NotImplementedError('TODO 2: CribMenu.degrees')
+        counts = Counter()
+        for _, p, c in self._edges:
+            counts[p] += 1
+            counts[c] += 1
+        return dict(counts)
 
     def suggested_test_letter(self) -> str:
         """Choose a frequently occurring letter in the menu (ties alphabetical)."""
         # TODO 2: Prefer the highest-degree letter; alphabetically on ties.
-        raise NotImplementedError('TODO 2: suggested_test_letter')
+        deg = self.degrees()
+        # highest degree first; ties broken alphabetically
+        return min(deg, key=lambda letter: (-deg[letter], letter))
+
+
+@lru_cache(maxsize=256)
+def _cached_core_tables(order, positions, last_index):
+    # Build the three Phase 1 rotors and the reflector directly.
+    rotors = []
+    for name, window in zip(order, positions):
+        wiring, notch = ROTOR_SPECS[name]
+        rotors.append(Rotor(name, wiring, notch, position=window))
+    left, middle, right = rotors
+    reflector = Reflector(REFLECTOR_B)
+    tables = []
+    for _ in range(last_index + 1):
+        # notch states are read BEFORE any rotor moves (double-stepping)
+        right_at_notch, middle_at_notch = right.at_notch, middle.at_notch
+        if middle_at_notch:
+            left.advance()
+        if right_at_notch or middle_at_notch:
+            middle.advance()
+        right.advance()
+        row = []
+        for x in range(26):
+            s = x
+            for rotor in (right, middle, left):
+                s = rotor.forward(s)
+            s = reflector.reflect(s)
+            for rotor in (left, middle, right):
+                s = rotor.backward(s)
+            row.append(s)
+        tables.append(tuple(row))
+    return tuple(tables)
 
 
 def _core_tables(order: tuple[str, str, str], positions: str, last_index: int) -> list[tuple[int, ...]]:
@@ -110,7 +151,9 @@ def _core_tables(order: tuple[str, str, str], positions: str, last_index: int) -
     #   * for every contact x=0..25, calculate rotor-only transformation
     #     R_i(x) using forward rotor trip, reflector, backward rotor trip
     # Return a list of length last_index+1, each a tuple of 26 indices.
-    raise NotImplementedError('TODO 4: _core_tables')
+    if last_index < 0:
+        return []
+    return list(_cached_core_tables(tuple(order), positions, last_index))
 
 
 def _assign(mapping: dict[str, str], a: str, b: str) -> bool:
@@ -169,8 +212,33 @@ class BombeSimulator:
         # Decrypt from index 0, since stepping before the crib still matters.
         # Return ALL matches as (order_tuple, windows, offset), in exploration
         # order, not just the first match.
-        raise NotImplementedError('TODO 3: search_no_plugboard')
-
+        n, m = len(self._ciphertext), len(self._crib)
+        if orders is None:
+            orders = list(permutations(('I', 'II', 'III')))
+        if offsets is None:
+            offsets = self.alignments()
+        if positions is None:
+            positions = (''.join(p) for p in product(ALPHABET, repeat=3))
+        orders = [tuple(o) for o in orders]
+        positions = list(positions)
+        # keep only offsets where the whole crib fits inside the ciphertext
+        offsets = [j for j in offsets if 0 <= j and j + m <= n]
+        if not offsets:
+            return []
+        longest = max(j + m for j in offsets)
+        matches = []
+        for order in orders:
+            for windows in positions:
+                # ONE fresh machine per trial, decrypting from index 0 so the
+                # stepping before the crib is included. The same decrypted
+                # prefix is then compared at every candidate offset.
+                machine = make_machine(positions=windows, order=order, pairs=())
+                decoded = machine.process_text(self._ciphertext[:longest])
+                for j in offsets:
+                    if decoded[j:j + m] == self._crib:
+                        matches.append((order, windows, j))
+        return matches
+    
     def propagate(self, menu: CribMenu, order: tuple[str, str, str], positions: str,
                   test_letter: str, guessed_partner: str, max_pairs: int = 10) -> dict:
         """Propagate one hypothesis S(test_letter)=guessed_partner across menu edges.
